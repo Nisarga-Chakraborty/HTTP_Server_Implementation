@@ -22,9 +22,26 @@ public class Main {
             OutputStream out = clientSocket.getOutputStream()) {
           String requestLine = reader.readLine();
           if (requestLine != null) {
-            String response = "HTTP/1.1 200 OK\r\n\r\n";
-            out.write(response.getBytes());
-            out.flush();
+            String parts[] = requestLine.split(" ");
+            String path = parts.length > 1 ? parts[1] : "/";
+            if (path.equals("/")) {
+              String response = "HTTP/1.1 200 OK\r\n\r\n";
+              out.write(response.getBytes());
+              out.flush();
+            } else if (path.equals("/echo")) {
+              String[] segments = path.split("/");
+              if (segments.length > 1) {
+                String string = segments[segments.length - 1];
+                String body = string.length() > 0 ? string : "";
+                String response = "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\n" + body;
+                out.write(response.getBytes());
+                out.flush();
+              }
+            } else {
+              out.write("HTTP/1.1 404 NOT FOUND\r\n\r\n".getBytes());
+              out.flush();
+            }
+
           }
         } catch (IOException e) {
           System.out.println("Error handling client connection: " + e.getMessage());
