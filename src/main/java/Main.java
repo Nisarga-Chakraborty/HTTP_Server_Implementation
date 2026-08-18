@@ -38,7 +38,7 @@ public class Main {
                 out.flush();
               }
             } else {
-              out.write("HTTP/1.1 404 NOT FOUND\r\n\r\n".getBytes());
+              out.write("HTTP/1.1 404 Not Found\r\n\r\n".getBytes());
               out.flush();
             }
 
