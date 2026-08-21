@@ -35,6 +35,23 @@ public class Main {
                   "Content-Length: " + body.length() + "\r\n\r\n" + body;
               out.write(response.getBytes());
               out.flush();
+            } else if (path.equals("/user-agent")) {
+              String line;
+              String userAgent = "";
+              while ((line = reader.readLine()) != null && (line.isEmpty() == false)) {
+
+                if (line.startsWith("User-Agent: ")) {
+                  userAgent = line.substring(12);
+                  break;
+                }
+              }
+              String response = "HTTP/1.1 200 OK\r\n" +
+                  "Content-Type: text/plain\r\n" +
+                  "Content-Length: " + userAgent.length() + "\r\n\r\n" +
+                  userAgent;
+
+              out.write(response.getBytes());
+              out.flush();
             } else {
               out.write("HTTP/1.1 404 Not Found\r\n\r\n".getBytes());
               out.flush();
