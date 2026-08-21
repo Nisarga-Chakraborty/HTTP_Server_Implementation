@@ -36,6 +36,12 @@ public class Main {
                 String response = "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\n" + body;
                 out.write(response.getBytes());
                 out.flush();
+              } else if (path.contains("/echo/")) {
+                String body = path.split("/")[2];
+                String response = "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: " + body.length()
+                    + "\r\n\r\n" + body;
+                out.write(response.getBytes());
+                out.flush();
               }
             } else {
               out.write("HTTP/1.1 404 Not Found\r\n\r\n".getBytes());
