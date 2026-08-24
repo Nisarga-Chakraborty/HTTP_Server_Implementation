@@ -47,14 +47,14 @@ public class Main {
 
       String[] parts = requestLine.split(" ");
       if (parts.length < 2) {
-        sendNotFound(out);
+        sendEmptyResponse(out, "404 Not Found");
         return;
       }
 
       String method = parts[0];
       String path = parts[1];
 
-      // Read headers
+      // Read and parse all incoming headers until CRLF
       String userAgent = "";
       String line;
       while ((line = reader.readLine()) != null && !line.isEmpty()) {
@@ -64,7 +64,7 @@ public class Main {
       }
 
       if (path.equals("/")) {
-        sendResponse(out, "200 OK", "text/plain", new byte[0]);
+        sendEmptyResponse(out, "200 OK");
       } else if (path.startsWith("/echo/")) {
         String body = path.substring("/echo/".length());
         sendResponse(out, "200 OK", "text/plain", body.getBytes(StandardCharsets.UTF_8));
@@ -80,30 +80,31 @@ public class Main {
           byte[] fileBytes = Files.readAllBytes(targetFilePath);
           sendResponse(out, "200 OK", "application/octet-stream", fileBytes);
         } else {
-          sendNotFound(out);
+          sendEmptyResponse(out, "404 Not Found");
         }
       } else {
-        sendNotFound(out);
+        sendEmptyResponse(out, "404 Not Found");
       }
     } catch (IOException e) {
       System.err.println("Client handling error: " + e.getMessage());
     }
   }
 
+  // Handles responses with payload bodies (echo, user-agent, files)
   private static void sendResponse(OutputStream out, String status, String contentType, byte[] body)
       throws IOException {
     String headers = "HTTP/1.1 " + status + "\r\n" +
         "Content-Type: " + contentType + "\r\n" +
         "Content-Length: " + body.length + "\r\n\r\n";
     out.write(headers.getBytes(StandardCharsets.UTF_8));
-    if (body.length > 0) {
-      out.write(body);
-    }
+    out.write(body);
     out.flush();
   }
 
-  private static void sendNotFound(OutputStream out) throws IOException {
-    out.write("HTTP/1.1 404 Not Found\r\n\r\n".getBytes(StandardCharsets.UTF_8));
+  // Handles headers-only responses with no payload (e.g. GET /, 404 Not Found)
+  private static void sendEmptyResponse(OutputStream out, String status) throws IOException {
+    String response = "HTTP/1.1 " + status + "\r\n\r\n";
+    out.write(response.getBytes(StandardCharsets.UTF_8));
     out.flush();
   }
 }
