@@ -2,15 +2,21 @@ import java.io.*;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 public class Main {
-  public static void main(String[] args) {
-    System.out.println("Logs from your program will appear here!");
+  private static String directory = null;
 
-    // Thread pool to handle multiple client connections concurrently
-    // If using Java 21+: Executors.newVirtualThreadPerTaskExecutor() is ideal
+  public static void main(String[] args) {
+    if (args.length >= 2 && args[0].equals("--directory")) {
+      directory = args[1];
+    }
+
     ExecutorService executorService = Executors.newFixedThreadPool(100);
 
     try (ServerSocket serverSocket = new ServerSocket()) {
@@ -19,14 +25,10 @@ public class Main {
 
       while (true) {
         Socket clientSocket = serverSocket.accept();
-        System.out.println("Accepted new connection");
-
-        // Submit each connection to the thread pool so accept() can immediately loop
-        // back
         executorService.submit(() -> handleClient(clientSocket));
       }
     } catch (IOException e) {
-      System.out.println("IOException: " + e.getMessage());
+      System.err.println("Server error: " + e.getMessage());
     } finally {
       executorService.shutdown();
     }
@@ -34,55 +36,74 @@ public class Main {
 
   private static void handleClient(Socket clientSocket) {
     try (
-        clientSocket; // Automatically closes clientSocket when try block finishes
-        BufferedReader reader = new BufferedReader(new InputStreamReader(clientSocket.getInputStream()));
+        clientSocket;
+        BufferedReader reader = new BufferedReader(
+            new InputStreamReader(clientSocket.getInputStream(), StandardCharsets.UTF_8));
         OutputStream out = clientSocket.getOutputStream()) {
-
       String requestLine = reader.readLine();
-      if (requestLine == null || requestLine.isEmpty()) {
+      if (requestLine == null || requestLine.isBlank()) {
         return;
       }
 
       String[] parts = requestLine.split(" ");
-      String path = parts.length > 1 ? parts[1] : "/";
+      if (parts.length < 2) {
+        sendNotFound(out);
+        return;
+      }
+
+      String method = parts[0];
+      String path = parts[1];
+
+      // Read headers
+      String userAgent = "";
+      String line;
+      while ((line = reader.readLine()) != null && !line.isEmpty()) {
+        if (line.toLowerCase().startsWith("user-agent:")) {
+          userAgent = line.substring(line.indexOf(":") + 1).trim();
+        }
+      }
 
       if (path.equals("/")) {
-        String response = "HTTP/1.1 200 OK\r\n\r\n";
-        out.write(response.getBytes());
-        out.flush();
-      } else if (path.equals("/echo") || path.startsWith("/echo/")) {
-        String body = path.startsWith("/echo/") ? path.substring(6) : "";
-        String response = "HTTP/1.1 200 OK\r\n" +
-            "Content-Type: text/plain\r\n" +
-            "Content-Length: " + body.length() + "\r\n\r\n" + body;
-        out.write(response.getBytes());
-        out.flush();
+        sendResponse(out, "200 OK", "text/plain", new byte[0]);
+      } else if (path.startsWith("/echo/")) {
+        String body = path.substring("/echo/".length());
+        sendResponse(out, "200 OK", "text/plain", body.getBytes(StandardCharsets.UTF_8));
       } else if (path.equals("/user-agent")) {
-        String line;
-        String userAgent = "";
-        while ((line = reader.readLine()) != null && !line.isEmpty()) {
-          if (line.startsWith("User-Agent: ")) {
-            userAgent = line.substring(12);
-            // Don't break here without consuming the rest of the HTTP headers!
-          }
-        }
-        String response = "HTTP/1.1 200 OK\r\n" +
-            "Content-Type: text/plain\r\n" +
-            "Content-Length: " + userAgent.length() + "\r\n\r\n" +
-            userAgent;
+        sendResponse(out, "200 OK", "text/plain", userAgent.getBytes(StandardCharsets.UTF_8));
+      } else if (path.startsWith("/files/") && directory != null) {
+        String fileName = path.substring("/files/".length());
+        Path baseDirPath = Paths.get(directory).toAbsolutePath().normalize();
+        Path targetFilePath = baseDirPath.resolve(fileName).normalize();
 
-        out.write(response.getBytes());
-        out.flush();
-      } else if (path.equals("/files") || path.startsWith("/files/")) {
-        // Will implement files later
-        out.write("HTTP/1.1 404 Not Found\r\n\r\n".getBytes());
-        out.flush();
+        // Prevent path traversal outside base directory
+        if (targetFilePath.startsWith(baseDirPath) && Files.isRegularFile(targetFilePath)) {
+          byte[] fileBytes = Files.readAllBytes(targetFilePath);
+          sendResponse(out, "200 OK", "application/octet-stream", fileBytes);
+        } else {
+          sendNotFound(out);
+        }
       } else {
-        out.write("HTTP/1.1 404 Not Found\r\n\r\n".getBytes());
-        out.flush();
+        sendNotFound(out);
       }
     } catch (IOException e) {
-      System.out.println("Error handling client connection: " + e.getMessage());
+      System.err.println("Client handling error: " + e.getMessage());
     }
+  }
+
+  private static void sendResponse(OutputStream out, String status, String contentType, byte[] body)
+      throws IOException {
+    String headers = "HTTP/1.1 " + status + "\r\n" +
+        "Content-Type: " + contentType + "\r\n" +
+        "Content-Length: " + body.length + "\r\n\r\n";
+    out.write(headers.getBytes(StandardCharsets.UTF_8));
+    if (body.length > 0) {
+      out.write(body);
+    }
+    out.flush();
+  }
+
+  private static void sendNotFound(OutputStream out) throws IOException {
+    out.write("HTTP/1.1 404 Not Found\r\n\r\n".getBytes(StandardCharsets.UTF_8));
+    out.flush();
   }
 }
