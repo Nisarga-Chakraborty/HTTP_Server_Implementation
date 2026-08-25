@@ -56,21 +56,41 @@ public class Main {
 
       // Read and parse all incoming headers until CRLF
       String userAgent = "";
+      int content_length = 0;
+      String content = "";
       String line;
       while ((line = reader.readLine()) != null && !line.isEmpty()) {
         if (line.toLowerCase().startsWith("user-agent:")) {
           userAgent = line.substring(line.indexOf(":") + 1).trim();
         }
+        if (line.toLowerCase().startsWith("content-length:")) {
+          content = line.substring(line.indexOf(":") + 1).trim();
+          content_length = Integer.parseInt(content);
+        }
+      }
+      if (content_length > 0) {
+        char[] buffer = new char[content_length];
+        int totalRead = 0;
+        while (totalRead < content_length) {
+          int read = reader.read(buffer, totalRead, content_length - totalRead);
+          if (read == -1) {
+            break;
+          }
+          totalRead = totalRead + read;
+
+        }
+        content = new String(buffer, 0, totalRead);
+
       }
 
-      if (path.equals("/")) {
+      if (method.equals("GET") && path.equals("/")) {
         sendEmptyResponse(out, "200 OK");
-      } else if (path.startsWith("/echo/")) {
+      } else if (method.equals("GET") && path.startsWith("/echo/")) {
         String body = path.substring("/echo/".length());
         sendResponse(out, "200 OK", "text/plain", body.getBytes(StandardCharsets.UTF_8));
-      } else if (path.equals("/user-agent")) {
+      } else if (method.equals("GET") && path.equals("/user-agent")) {
         sendResponse(out, "200 OK", "text/plain", userAgent.getBytes(StandardCharsets.UTF_8));
-      } else if (path.startsWith("/files/") && directory != null) {
+      } else if (method.equals("GET") && path.startsWith("/files/") && directory != null) {
         String fileName = path.substring("/files/".length());
         Path baseDirPath = Paths.get(directory).toAbsolutePath().normalize();
         Path targetFilePath = baseDirPath.resolve(fileName).normalize();
@@ -79,6 +99,17 @@ public class Main {
         if (targetFilePath.startsWith(baseDirPath) && Files.isRegularFile(targetFilePath)) {
           byte[] fileBytes = Files.readAllBytes(targetFilePath);
           sendResponse(out, "200 OK", "application/octet-stream", fileBytes);
+        } else {
+          sendEmptyResponse(out, "404 Not Found");
+        }
+      } else if (method.equals("POST") && path.startsWith("/files/") && directory != null) {
+        String fileName = path.substring("/files/".length());
+        Path baseDirPath = Paths.get(directory).toAbsolutePath().normalize();
+        Path targetFilePath = baseDirPath.resolve(fileName).normalize();
+
+        if (targetFilePath.startsWith(baseDirPath)) {
+          Files.write(targetFilePath, content.getBytes(StandardCharsets.UTF_8));
+          sendEmptyResponse(out, "201 Created");
         } else {
           sendEmptyResponse(out, "404 Not Found");
         }
