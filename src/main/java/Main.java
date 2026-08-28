@@ -8,6 +8,8 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.zip.DeflaterOutputStream;
+import java.util.zip.GZIPOutputStream;
 
 public class Main {
   private static String directory = null;
@@ -40,6 +42,7 @@ public class Main {
         BufferedReader reader = new BufferedReader(
             new InputStreamReader(clientSocket.getInputStream(), StandardCharsets.UTF_8));
         OutputStream out = clientSocket.getOutputStream()) {
+
       String requestLine = reader.readLine();
       if (requestLine == null || requestLine.isBlank()) {
         return;
@@ -54,51 +57,55 @@ public class Main {
       String method = parts[0];
       String path = parts[1];
 
-      // Read and parse all incoming headers until CRLF
+      // Read and parse incoming headers
       String userAgent = "";
-      int content_length = 0;
+      int contentLength = 0;
       String content = "";
+      String acceptEncoding = "";
       String line;
+
       while ((line = reader.readLine()) != null && !line.isEmpty()) {
-        if (line.toLowerCase().startsWith("user-agent:")) {
+        String lowerLine = line.toLowerCase();
+        if (lowerLine.startsWith("user-agent:")) {
           userAgent = line.substring(line.indexOf(":") + 1).trim();
-        }
-        if (line.toLowerCase().startsWith("content-length:")) {
-          content = line.substring(line.indexOf(":") + 1).trim();
-          content_length = Integer.parseInt(content);
+        } else if (lowerLine.startsWith("content-length:")) {
+          try {
+            contentLength = Integer.parseInt(line.substring(line.indexOf(":") + 1).trim());
+          } catch (NumberFormatException ignored) {
+          }
+        } else if (lowerLine.startsWith("accept-encoding:")) {
+          acceptEncoding = line.substring(line.indexOf(":") + 1).trim();
         }
       }
-      if (content_length > 0) {
-        char[] buffer = new char[content_length];
-        int totalRead = 0;
-        while (totalRead < content_length) {
-          int read = reader.read(buffer, totalRead, content_length - totalRead);
-          if (read == -1) {
-            break;
-          }
-          totalRead = totalRead + read;
 
+      if (contentLength > 0) {
+        char[] buffer = new char[contentLength];
+        int totalRead = 0;
+        while (totalRead < contentLength) {
+          int read = reader.read(buffer, totalRead, contentLength - totalRead);
+          if (read == -1)
+            break;
+          totalRead += read;
         }
         content = new String(buffer, 0, totalRead);
-
       }
 
+      // Routing
       if (method.equals("GET") && path.equals("/")) {
         sendEmptyResponse(out, "200 OK");
       } else if (method.equals("GET") && path.startsWith("/echo/")) {
         String body = path.substring("/echo/".length());
-        sendResponse(out, "200 OK", "text/plain", body.getBytes(StandardCharsets.UTF_8));
+        sendResponse(out, "200 OK", "text/plain", body.getBytes(StandardCharsets.UTF_8), acceptEncoding, true);
       } else if (method.equals("GET") && path.equals("/user-agent")) {
-        sendResponse(out, "200 OK", "text/plain", userAgent.getBytes(StandardCharsets.UTF_8));
+        sendResponse(out, "200 OK", "text/plain", userAgent.getBytes(StandardCharsets.UTF_8), acceptEncoding, true);
       } else if (method.equals("GET") && path.startsWith("/files/") && directory != null) {
         String fileName = path.substring("/files/".length());
         Path baseDirPath = Paths.get(directory).toAbsolutePath().normalize();
         Path targetFilePath = baseDirPath.resolve(fileName).normalize();
 
-        // Prevent path traversal outside base directory
         if (targetFilePath.startsWith(baseDirPath) && Files.isRegularFile(targetFilePath)) {
           byte[] fileBytes = Files.readAllBytes(targetFilePath);
-          sendResponse(out, "200 OK", "application/octet-stream", fileBytes);
+          sendResponse(out, "200 OK", "application/octet-stream", fileBytes, acceptEncoding, false);
         } else {
           sendEmptyResponse(out, "404 Not Found");
         }
@@ -121,21 +128,64 @@ public class Main {
     }
   }
 
-  // Handles responses with payload bodies (echo, user-agent, files)
-  private static void sendResponse(OutputStream out, String status, String contentType, byte[] body)
-      throws IOException {
-    String headers = "HTTP/1.1 " + status + "\r\n" +
-        "Content-Type: " + contentType + "\r\n" +
-        "Content-Length: " + body.length + "\r\n\r\n";
-    out.write(headers.getBytes(StandardCharsets.UTF_8));
-    out.write(body);
+  private static void sendResponse(
+      OutputStream out,
+      String status,
+      String contentType,
+      byte[] body,
+      String acceptEncoding,
+      boolean useCompression) throws IOException {
+
+    byte[] responseBody = body;
+    String matchedEncoding = null;
+
+    if (useCompression && acceptEncoding != null && body.length > 0) {
+      for (String token : acceptEncoding.split(",")) {
+        String enc = token.trim().toLowerCase();
+        if (enc.equals("gzip")) {
+          responseBody = compressDataByGzip(body);
+          matchedEncoding = "gzip";
+          break;
+        } else if (enc.equals("deflate")) {
+          responseBody = compressDataByDeflate(body);
+          matchedEncoding = "deflate";
+          break;
+        }
+      }
+    }
+
+    StringBuilder headers = new StringBuilder();
+    headers.append("HTTP/1.1 ").append(status).append("\r\n");
+    headers.append("Content-Type: ").append(contentType).append("\r\n");
+    if (matchedEncoding != null) {
+      headers.append("Content-Encoding: ").append(matchedEncoding).append("\r\n");
+    }
+    headers.append("Content-Length: ").append(responseBody.length).append("\r\n\r\n");
+
+    out.write(headers.toString().getBytes(StandardCharsets.UTF_8));
+    out.write(responseBody);
     out.flush();
   }
 
-  // Handles headers-only responses with no payload (e.g. GET /, 404 Not Found)
   private static void sendEmptyResponse(OutputStream out, String status) throws IOException {
     String response = "HTTP/1.1 " + status + "\r\n\r\n";
     out.write(response.getBytes(StandardCharsets.UTF_8));
     out.flush();
+  }
+
+  private static byte[] compressDataByGzip(byte[] data) throws IOException {
+    ByteArrayOutputStream bos = new ByteArrayOutputStream();
+    try (GZIPOutputStream gzip = new GZIPOutputStream(bos)) {
+      gzip.write(data);
+    }
+    return bos.toByteArray();
+  }
+
+  private static byte[] compressDataByDeflate(byte[] data) throws IOException {
+    ByteArrayOutputStream bos = new ByteArrayOutputStream();
+    try (DeflaterOutputStream deflate = new DeflaterOutputStream(bos, true)) {
+      deflate.write(data);
+    }
+    return bos.toByteArray();
   }
 }
