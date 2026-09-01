@@ -43,85 +43,88 @@ public class Main {
             new InputStreamReader(clientSocket.getInputStream(), StandardCharsets.UTF_8));
         OutputStream out = clientSocket.getOutputStream()) {
 
-      String requestLine = reader.readLine();
-      if (requestLine == null || requestLine.isBlank()) {
-        return;
-      }
+      while (!clientSocket.isClosed()) {
+        String requestLine = reader.readLine();
+        if (requestLine == null || requestLine.isBlank()) {
+          break;// if the reader reads null vale then break the loop of persistent connections
+                // and close the socket
+        }
 
-      String[] parts = requestLine.split(" ");
-      if (parts.length < 2) {
-        sendEmptyResponse(out, "404 Not Found");
-        return;
-      }
+        String[] parts = requestLine.split(" ");
+        if (parts.length < 2) {
+          sendEmptyResponse(out, "404 Not Found");
+          return;
+        }
 
-      String method = parts[0];
-      String path = parts[1];
+        String method = parts[0];
+        String path = parts[1];
 
-      // Read and parse incoming headers
-      String userAgent = "";
-      int contentLength = 0;
-      String content = "";
-      String acceptEncoding = "";
-      String line;
+        // Read and parse incoming headers
+        String userAgent = "";
+        int contentLength = 0;
+        String content = "";
+        String acceptEncoding = "";
+        String line;
 
-      while ((line = reader.readLine()) != null && !line.isEmpty()) {
-        String lowerLine = line.toLowerCase();
-        if (lowerLine.startsWith("user-agent:")) {
-          userAgent = line.substring(line.indexOf(":") + 1).trim();
-        } else if (lowerLine.startsWith("content-length:")) {
-          try {
-            contentLength = Integer.parseInt(line.substring(line.indexOf(":") + 1).trim());
-          } catch (NumberFormatException ignored) {
+        while ((line = reader.readLine()) != null && !line.isEmpty()) {
+          String lowerLine = line.toLowerCase();
+          if (lowerLine.startsWith("user-agent:")) {
+            userAgent = line.substring(line.indexOf(":") + 1).trim();
+          } else if (lowerLine.startsWith("content-length:")) {
+            try {
+              contentLength = Integer.parseInt(line.substring(line.indexOf(":") + 1).trim());
+            } catch (NumberFormatException ignored) {
+            }
+          } else if (lowerLine.startsWith("accept-encoding:")) {
+            acceptEncoding = line.substring(line.indexOf(":") + 1).trim();
           }
-        } else if (lowerLine.startsWith("accept-encoding:")) {
-          acceptEncoding = line.substring(line.indexOf(":") + 1).trim();
         }
-      }
 
-      if (contentLength > 0) {
-        char[] buffer = new char[contentLength];
-        int totalRead = 0;
-        while (totalRead < contentLength) {
-          int read = reader.read(buffer, totalRead, contentLength - totalRead);
-          if (read == -1)
-            break;
-          totalRead += read;
+        if (contentLength > 0) {
+          char[] buffer = new char[contentLength];
+          int totalRead = 0;
+          while (totalRead < contentLength) {
+            int read = reader.read(buffer, totalRead, contentLength - totalRead);
+            if (read == -1)
+              break;
+            totalRead += read;
+          }
+          content = new String(buffer, 0, totalRead);
         }
-        content = new String(buffer, 0, totalRead);
-      }
 
-      // Routing
-      if (method.equals("GET") && path.equals("/")) {
-        sendEmptyResponse(out, "200 OK");
-      } else if (method.equals("GET") && path.startsWith("/echo/")) {
-        String body = path.substring("/echo/".length());
-        sendResponse(out, "200 OK", "text/plain", body.getBytes(StandardCharsets.UTF_8), acceptEncoding, true);
-      } else if (method.equals("GET") && path.equals("/user-agent")) {
-        sendResponse(out, "200 OK", "text/plain", userAgent.getBytes(StandardCharsets.UTF_8), acceptEncoding, true);
-      } else if (method.equals("GET") && path.startsWith("/files/") && directory != null) {
-        String fileName = path.substring("/files/".length());
-        Path baseDirPath = Paths.get(directory).toAbsolutePath().normalize();
-        Path targetFilePath = baseDirPath.resolve(fileName).normalize();
+        // Routing
+        if (method.equals("GET") && path.equals("/")) {
+          sendEmptyResponse(out, "200 OK");
+        } else if (method.equals("GET") && path.startsWith("/echo/")) {
+          String body = path.substring("/echo/".length());
+          sendResponse(out, "200 OK", "text/plain", body.getBytes(StandardCharsets.UTF_8), acceptEncoding, true);
+        } else if (method.equals("GET") && path.equals("/user-agent")) {
+          sendResponse(out, "200 OK", "text/plain", userAgent.getBytes(StandardCharsets.UTF_8), acceptEncoding, true);
+        } else if (method.equals("GET") && path.startsWith("/files/") && directory != null) {
+          String fileName = path.substring("/files/".length());
+          Path baseDirPath = Paths.get(directory).toAbsolutePath().normalize();
+          Path targetFilePath = baseDirPath.resolve(fileName).normalize();
 
-        if (targetFilePath.startsWith(baseDirPath) && Files.isRegularFile(targetFilePath)) {
-          byte[] fileBytes = Files.readAllBytes(targetFilePath);
-          sendResponse(out, "200 OK", "application/octet-stream", fileBytes, acceptEncoding, false);
+          if (targetFilePath.startsWith(baseDirPath) && Files.isRegularFile(targetFilePath)) {
+            byte[] fileBytes = Files.readAllBytes(targetFilePath);
+            sendResponse(out, "200 OK", "application/octet-stream", fileBytes, acceptEncoding, false);
+          } else {
+            sendEmptyResponse(out, "404 Not Found");
+          }
+        } else if (method.equals("POST") && path.startsWith("/files/") && directory != null) {
+          String fileName = path.substring("/files/".length());
+          Path baseDirPath = Paths.get(directory).toAbsolutePath().normalize();
+          Path targetFilePath = baseDirPath.resolve(fileName).normalize();
+
+          if (targetFilePath.startsWith(baseDirPath)) {
+            Files.write(targetFilePath, content.getBytes(StandardCharsets.UTF_8));
+            sendEmptyResponse(out, "201 Created");
+          } else {
+            sendEmptyResponse(out, "404 Not Found");
+          }
         } else {
           sendEmptyResponse(out, "404 Not Found");
         }
-      } else if (method.equals("POST") && path.startsWith("/files/") && directory != null) {
-        String fileName = path.substring("/files/".length());
-        Path baseDirPath = Paths.get(directory).toAbsolutePath().normalize();
-        Path targetFilePath = baseDirPath.resolve(fileName).normalize();
-
-        if (targetFilePath.startsWith(baseDirPath)) {
-          Files.write(targetFilePath, content.getBytes(StandardCharsets.UTF_8));
-          sendEmptyResponse(out, "201 Created");
-        } else {
-          sendEmptyResponse(out, "404 Not Found");
-        }
-      } else {
-        sendEmptyResponse(out, "404 Not Found");
       }
     } catch (IOException e) {
       System.err.println("Client handling error: " + e.getMessage());
