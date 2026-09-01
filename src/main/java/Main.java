@@ -52,7 +52,7 @@ public class Main {
 
         String[] parts = requestLine.split(" ");
         if (parts.length < 2) {
-          sendEmptyResponse(out, "404 Not Found");
+          sendEmptyResponse(out, "404 Not Found", false);
           return;
         }
 
@@ -216,7 +216,7 @@ public class Main {
     return bos.toByteArray();
   }
 
-  private static void closeSocket(Socket clientSocket, OutputStream out) {
+  private static void closeSocket(Socket clientSocket, OutputStream out) throws IOException {
     try {
       out.write("Connection: closed\r\n".getBytes(StandardCharsets.UTF_8));
       out.flush();
