@@ -99,12 +99,14 @@ public class Main {
 
         // Routing
         if (method.equals("GET") && path.equals("/")) {
-          sendEmptyResponse(out, "200 OK");
+          sendEmptyResponse(out, "200 OK", connectionClose);
         } else if (method.equals("GET") && path.startsWith("/echo/")) {
           String body = path.substring("/echo/".length());
-          sendResponse(out, "200 OK", "text/plain", body.getBytes(StandardCharsets.UTF_8), acceptEncoding, true);
+          sendResponse(out, "200 OK", "text/plain", body.getBytes(StandardCharsets.UTF_8), acceptEncoding, true,
+              connectionClose);
         } else if (method.equals("GET") && path.equals("/user-agent")) {
-          sendResponse(out, "200 OK", "text/plain", userAgent.getBytes(StandardCharsets.UTF_8), acceptEncoding, true);
+          sendResponse(out, "200 OK", "text/plain", userAgent.getBytes(StandardCharsets.UTF_8), acceptEncoding, true,
+              connectionClose);
         } else if (method.equals("GET") && path.startsWith("/files/") && directory != null) {
           String fileName = path.substring("/files/".length());
           Path baseDirPath = Paths.get(directory).toAbsolutePath().normalize();
@@ -112,9 +114,9 @@ public class Main {
 
           if (targetFilePath.startsWith(baseDirPath) && Files.isRegularFile(targetFilePath)) {
             byte[] fileBytes = Files.readAllBytes(targetFilePath);
-            sendResponse(out, "200 OK", "application/octet-stream", fileBytes, acceptEncoding, false);
+            sendResponse(out, "200 OK", "application/octet-stream", fileBytes, acceptEncoding, false, connectionClose);
           } else {
-            sendEmptyResponse(out, "404 Not Found");
+            sendEmptyResponse(out, "404 Not Found", connectionClose);
           }
         } else if (method.equals("POST") && path.startsWith("/files/") && directory != null) {
           String fileName = path.substring("/files/".length());
@@ -123,26 +125,16 @@ public class Main {
 
           if (targetFilePath.startsWith(baseDirPath)) {
             Files.write(targetFilePath, content.getBytes(StandardCharsets.UTF_8));
-            sendEmptyResponse(out, "201 Created");
+            sendEmptyResponse(out, "201 Created", connectionClose);
           } else {
-            sendEmptyResponse(out, "404 Not Found");
+            sendEmptyResponse(out, "404 Not Found", connectionClose);
           }
         } else {
-          sendEmptyResponse(out, "404 Not Found");
+          sendEmptyResponse(out, "404 Not Found", connectionClose);
         }
+
         if (connectionClose == true) {
-          try {
-            out.write("Connection: closed\r\n".getBytes(StandardCharsets.UTF_8));
-            out.flush();
-            clientSocket.close();
-            System.out
-                .println("closed the socket connection of a client with IP: " + clientSocket.getRemoteSocketAddress());
-          } catch (Exception e) {
-            System.out.println(
-                "Error in closing the socket connection of a client with IP: " + clientSocket.getRemoteSocketAddress());
-            out.write("Failed to close connection".getBytes(StandardCharsets.UTF_8));
-            out.flush();
-          }
+          closeSocket(clientSocket, out);
           break;
         }
       }
@@ -157,7 +149,8 @@ public class Main {
       String contentType,
       byte[] body,
       String acceptEncoding,
-      boolean useCompression) throws IOException {
+      boolean useCompression,
+      boolean connectionClose) throws IOException {
 
     byte[] responseBody = body;
     String matchedEncoding = null;
@@ -183,6 +176,9 @@ public class Main {
     if (matchedEncoding != null) {
       headers.append("Content-Encoding: ").append(matchedEncoding).append("\r\n");
     }
+    if (connectionClose == true) {
+      headers.append("Connection: close\r\n");
+    }
     headers.append("Content-Length: ").append(responseBody.length).append("\r\n\r\n");
 
     out.write(headers.toString().getBytes(StandardCharsets.UTF_8));
@@ -190,9 +186,17 @@ public class Main {
     out.flush();
   }
 
-  private static void sendEmptyResponse(OutputStream out, String status) throws IOException {
-    String response = "HTTP/1.1 " + status + "\r\n\r\n";
-    out.write(response.getBytes(StandardCharsets.UTF_8));
+  private static void sendEmptyResponse(
+      OutputStream out,
+      String status,
+      boolean connectionClose) throws IOException {
+    StringBuilder headers = new StringBuilder();
+    headers.append("HTTP/1.1 ").append(status).append("\r\n");
+    if (connectionClose == true) {
+      headers.append("Connection: close\r\n");
+    }
+    headers.append("Content-Length: 0\r\n\r\n");
+    out.write(headers.toString().getBytes(StandardCharsets.UTF_8));
     out.flush();
   }
 
@@ -210,5 +214,20 @@ public class Main {
       deflate.write(data);
     }
     return bos.toByteArray();
+  }
+
+  private static void closeSocket(Socket clientSocket, OutputStream out) {
+    try {
+      out.write("Connection: closed\r\n".getBytes(StandardCharsets.UTF_8));
+      out.flush();
+      clientSocket.close();
+      System.out
+          .println("closed the socket connection of a client with IP: " + clientSocket.getRemoteSocketAddress());
+    } catch (Exception e) {
+      System.out.println(
+          "Error in closing the socket connection of a client with IP: " + clientSocket.getRemoteSocketAddress());
+      out.write("Failed to close connection".getBytes(StandardCharsets.UTF_8));
+      out.flush();
+    }
   }
 }
