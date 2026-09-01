@@ -58,6 +58,7 @@ public class Main {
 
         String method = parts[0];
         String path = parts[1];
+        boolean connectionClose = false;
 
         // Read and parse incoming headers
         String userAgent = "";
@@ -77,6 +78,11 @@ public class Main {
             }
           } else if (lowerLine.startsWith("accept-encoding:")) {
             acceptEncoding = line.substring(line.indexOf(":") + 1).trim();
+          } else if (lowerLine.startsWith("connection:")) {
+            if (line.substring(line.indexOf(":") + 1).trim().equalsIgnoreCase("close")) {
+              connectionClose = true;
+              closeClient(clientSocket);
+            }
           }
         }
 
@@ -190,5 +196,14 @@ public class Main {
       deflate.write(data);
     }
     return bos.toByteArray();
+  }
+
+  private static void closeClient(Socket clientSocket) {
+    try {
+      clientSocket.close();
+      System.out.println("Persistent connection closed ... please reconnect to server");
+    } catch (Exception e) {
+      System.out.println("Failed to close connection");
+    }
   }
 }
