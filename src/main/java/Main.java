@@ -81,7 +81,6 @@ public class Main {
           } else if (lowerLine.startsWith("connection:")) {
             if (line.substring(line.indexOf(":") + 1).trim().equalsIgnoreCase("close")) {
               connectionClose = true;
-              closeClient(clientSocket);
             }
           }
         }
@@ -130,6 +129,21 @@ public class Main {
           }
         } else {
           sendEmptyResponse(out, "404 Not Found");
+        }
+        if (connectionClose == true) {
+          try {
+            out.write("Connection: closed\r\n".getBytes(StandardCharsets.UTF_8));
+            out.flush();
+            clientSocket.close();
+            System.out
+                .println("closed the socket connection of a client with IP: " + clientSocket.getRemoteSocketAddress());
+          } catch (Exception e) {
+            System.out.println(
+                "Error in closing the socket connection of a client with IP: " + clientSocket.getRemoteSocketAddress());
+            out.write("Failed to close connection".getBytes(StandardCharsets.UTF_8));
+            out.flush();
+          }
+          break;
         }
       }
     } catch (IOException e) {
@@ -196,14 +210,5 @@ public class Main {
       deflate.write(data);
     }
     return bos.toByteArray();
-  }
-
-  private static void closeClient(Socket clientSocket) {
-    try {
-      clientSocket.close();
-      System.out.println("Persistent connection closed ... please reconnect to server");
-    } catch (Exception e) {
-      System.out.println("Failed to close connection");
-    }
   }
 }
