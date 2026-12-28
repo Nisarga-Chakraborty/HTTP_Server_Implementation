@@ -1,0 +1,157 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>LocalCloud — Java Media &amp; File Server</title>
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand">
+        <span class="dot" id="statusDot"></span>
+        <div>
+          <h1>LocalCloud</h1>
+          <p class="tagline">Pure-Java Wi-Fi Media, File &amp; Utility Server</p>
+        </div>
+      </div>
+      <div class="top-meta">
+        <span class="badge" id="liveCountBadge">0 Playing Now</span>
+        <button class="ghost-btn" id="refreshAllBtn" type="button">Refresh</button>
+      </div>
+    </header>
+
+    <nav class="tabs" role="tablist">
+      <button class="tab active" data-tab="media" type="button">Media Player</button>
+      <button class="tab" data-tab="nowplaying" type="button">Now Playing</button>
+      <button class="tab" data-tab="files" type="button">Files &amp; Upload</button>
+      <button class="tab" data-tab="paste" type="button">Pastebin &amp; Links</button>
+      <button class="tab" data-tab="system" type="button">System &amp; Tools</button>
+    </nav>
+
+    <main>
+      <!-- 1. Media Player -->
+      <section class="tab-panel active" id="tab-media">
+        <div class="card">
+          <div class="section-head">
+            <div>
+              <h2>On-Demand Media Player</h2>
+              <p class="muted" id="nowSelectedLabel">Choose any video or audio file below to stream.</p>
+            </div>
+          </div>
+
+          <div id="playerBox" class="player-box empty">
+            <p class="muted">No media selected yet.</p>
+          </div>
+
+          <div class="player-controls" id="playerControls" hidden>
+            <button type="button" id="prevTrackBtn">Prev</button>
+            <button type="button" id="back10Btn">-10s</button>
+            <button type="button" id="fwd10Btn">+10s</button>
+            <button type="button" id="nextTrackBtn">Next</button>
+            <label class="inline-control">
+              Speed
+              <select id="speedSelect">
+                <option value="0.5">0.5x</option>
+                <option value="0.75">0.75x</option>
+                <option value="1" selected>1x</option>
+                <option value="1.25">1.25x</option>
+                <option value="1.5">1.5x</option>
+                <option value="2">2x</option>
+              </select>
+            </label>
+            <label class="inline-control">
+              <input type="checkbox" id="loopToggle" /> Loop
+            </label>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="section-head">
+            <h2>Media Library</h2>
+            <span class="muted" id="mediaCountLabel">0 items</span>
+          </div>
+          <ul id="mediaList" class="item-list"></ul>
+        </div>
+      </section>
+
+      <!-- 2. Now Playing on Server -->
+      <section class="tab-panel" id="tab-nowplaying">
+        <div class="card">
+          <div class="section-head">
+            <div>
+              <h2>Currently Playing on Server</h2>
+              <p class="muted">Live view of video &amp; audio streams active across your Wi-Fi right now (auto-updates every 2s).</p>
+            </div>
+          </div>
+          <div id="nowPlayingList" class="now-playing-grid">
+            <p class="muted">Checking active streams...</p>
+          </div>
+        </div>
+      </section>
+
+      <!-- 3. Files & Upload -->
+      <section class="tab-panel" id="tab-files">
+        <div class="card">
+          <h2>Upload Document or Media</h2>
+          <div class="row">
+            <input id="fileInput" type="file" />
+            <button id="uploadBtn" type="button">Upload</button>
+          </div>
+          <p id="uploadStatus" class="status"></p>
+        </div>
+
+        <div class="card">
+          <div class="section-head">
+            <h2>All Uploaded Files</h2>
+            <input id="fileSearch" type="search" placeholder="Filter files..." class="search-input" />
+          </div>
+          <ul id="fileList" class="item-list"></ul>
+        </div>
+      </section>
+
+      <!-- 4. Pastebin & URL Shortener -->
+      <section class="tab-panel" id="tab-paste">
+        <div class="card">
+          <h2>URL Shortener &amp; Pastebin</h2>
+          <p class="muted">Paste any <code>https://...</code> link to create a short redirect, or save a text snippet to share on Wi-Fi.</p>
+          <textarea id="pasteInput" rows="4" placeholder="Paste URL or text here..."></textarea>
+          <div class="row" style="margin-top: 0.75rem;">
+            <button id="pasteBtn" type="button">Create Short Link</button>
+          </div>
+          <p id="pasteResult" class="status"></p>
+          <ul id="pasteHistory" class="item-list"></ul>
+        </div>
+      </section>
+
+      <!-- 5. System Monitor & Tools -->
+      <section class="tab-panel" id="tab-system">
+        <div class="card">
+          <h2>Live PC System Monitor</h2>
+          <div class="stats-grid" id="statsGrid">
+            <div class="stat-tile"><span class="stat-label">Uptime</span><strong id="statUptime">-</strong></div>
+            <div class="stat-tile"><span class="stat-label">Active Clients</span><strong id="statClients">-</strong></div>
+            <div class="stat-tile"><span class="stat-label">Total Requests</span><strong id="statRequests">-</strong></div>
+            <div class="stat-tile"><span class="stat-label">JVM Memory</span><strong id="statMemory">-</strong></div>
+            <div class="stat-tile"><span class="stat-label">Free Disk</span><strong id="statDisk">-</strong></div>
+            <div class="stat-tile"><span class="stat-label">CPU Load</span><strong id="statCpu">-</strong></div>
+          </div>
+        </div>
+
+        <div class="card">
+          <h2>Endpoint Tester</h2>
+          <div class="row">
+            <input id="echoInput" type="text" value="hello-from-localcloud" placeholder="Text to echo" />
+            <button id="echoBtn" type="button">Test /echo</button>
+            <button id="uaBtn" type="button">Test /user-agent</button>
+          </div>
+          <pre id="output">Click a button to test your server endpoints...</pre>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>

@@ -1,32 +1,59 @@
-import java.io.*;
+import java.io.BufferedInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.Inet4Address;
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.net.NetworkInterface;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.util.Enumeration;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 import java.util.zip.DeflaterOutputStream;
 import java.util.zip.GZIPOutputStream;
 
 public class Main {
-  private static String directory = null;
+  // =========================================================================
+  // Default upload/download directory configuration:
+  // If "--directory <path>" is passed on startup, that folder is used.
+  // Otherwise, we default to an "uploads" folder inside the project so that
+  // GET /files/... and POST /files/...
+  // =========================================================================
+  private static String directory = resolveDefaultUploadDir();
+  private static Path staticDir = resolveStaticDir();
 
   public static void main(String[] args) {
     if (args.length >= 2 && args[0].equals("--directory")) {
       directory = args[1];
     }
+    ensureDirectoryExists(directory);
 
-    ExecutorService executorService = Executors.newFixedThreadPool(100);
+    // Use Java 25 Virtual Threads so each connection gets a lightweight thread
+    ExecutorService executorService = Executors.newVirtualThreadPerTaskExecutor();
 
     try (ServerSocket serverSocket = new ServerSocket()) {
       serverSocket.setReuseAddress(true);
       serverSocket.bind(new InetSocketAddress(4221));
+      System.out.println("Server started on http://localhost:4221");
+      printLanUrls();
+      System.out.println("Serving static site from: " + staticDir);
+      if (directory != null) {
+        System.out.println("Serving /files/ from: " + Paths.get(directory).toAbsolutePath().normalize());
+      }
 
       while (true) {
         Socket clientSocket = serverSocket.accept();
+        System.out.println("Client connected: " + clientSocket.getRemoteSocketAddress());
         executorService.submit(() -> handleClient(clientSocket));
       }
     } catch (IOException e) {
@@ -37,15 +64,16 @@ public class Main {
   }
 
   private static void handleClient(Socket clientSocket) {
+    SystemMonitor.clientConnected();
     try (
         clientSocket;
-        BufferedReader reader = new BufferedReader(
-            new InputStreamReader(clientSocket.getInputStream(), StandardCharsets.UTF_8));
+        InputStream in = new BufferedInputStream(clientSocket.getInputStream());
         OutputStream out = clientSocket.getOutputStream()) {
 
       while (!clientSocket.isClosed()) {
-        String requestLine = reader.readLine();
+        String requestLine = readLine(in);
         if (requestLine == null || requestLine.isBlank()) {
+          System.out.println("Client disconnected: " + clientSocket.getRemoteSocketAddress());
           break;// if the reader reads null vale then break the loop of persistent connections
                 // and close the socket
         }
@@ -59,15 +87,17 @@ public class Main {
         String method = parts[0];
         String path = parts[1];
         boolean connectionClose = false;
+        SystemMonitor.recordRequest();
 
         // Read and parse incoming headers
         String userAgent = "";
         int contentLength = 0;
-        String content = "";
         String acceptEncoding = "";
+        String rangeHeader = null;
+        String authHeader = null;
         String line;
 
-        while ((line = reader.readLine()) != null && !line.isEmpty()) {
+        while ((line = readLine(in)) != null && !line.isEmpty()) {
           String lowerLine = line.toLowerCase();
           if (lowerLine.startsWith("user-agent:")) {
             userAgent = line.substring(line.indexOf(":") + 1).trim();
@@ -78,6 +108,10 @@ public class Main {
             }
           } else if (lowerLine.startsWith("accept-encoding:")) {
             acceptEncoding = line.substring(line.indexOf(":") + 1).trim();
+          } else if (lowerLine.startsWith("range:")) {
+            rangeHeader = line.substring(line.indexOf(":") + 1).trim();
+          } else if (lowerLine.startsWith("authorization:")) {
+            authHeader = line.substring(line.indexOf(":") + 1).trim();
           } else if (lowerLine.startsWith("connection:")) {
             if (line.substring(line.indexOf(":") + 1).trim().equalsIgnoreCase("close")) {
               connectionClose = true;
@@ -85,53 +119,130 @@ public class Main {
           }
         }
 
+        byte[] requestBody = new byte[0];
         if (contentLength > 0) {
-          char[] buffer = new char[contentLength];
-          int totalRead = 0;
-          while (totalRead < contentLength) {
-            int read = reader.read(buffer, totalRead, contentLength - totalRead);
-            if (read == -1)
-              break;
-            totalRead += read;
+          requestBody = in.readNBytes(contentLength);
+        }
+
+        if (!userAgent.isEmpty()) {
+          System.out.println("  User-Agent: " + userAgent);
+        }
+        if (!acceptEncoding.isEmpty()) {
+          System.out.println("  Accept-Encoding: " + acceptEncoding);
+        }
+        if (contentLength > 0) {
+          System.out.println("  Body received: " + requestBody.length + " bytes");
+        }
+        if (connectionClose) {
+          System.out.println("  Connection: close requested");
+        }
+
+        // Check PIN / Basic Auth for protected routes (configured in AuthGuard.java)
+        if (AuthGuard.isProtectedPath(path) && !AuthGuard.isAuthorized(authHeader)) {
+          AuthGuard.sendUnauthorized(out, connectionClose);
+          System.out.println(
+              "[" + clientSocket.getRemoteSocketAddress() + "] " + method + " " + path + " -> 401 Unauthorized");
+          if (connectionClose) {
+            closeSocket(clientSocket, out);
+            break;
           }
-          content = new String(buffer, 0, totalRead);
+          continue;
         }
 
         // Routing
+        String status;
         if (method.equals("GET") && path.equals("/")) {
-          sendEmptyResponse(out, "200 OK", connectionClose);
+          status = serveStaticFile(out, "/index.html", acceptEncoding, connectionClose);
+        } else if (method.equals("GET") && path.equals("/stats")) {
+          // Live PC & server stats from SystemMonitor.java
+          status = "200 OK";
+          sendResponse(out, status, "application/json; charset=utf-8",
+              SystemMonitor.buildStatsJson().getBytes(StandardCharsets.UTF_8), acceptEncoding, true, connectionClose);
+        } else if (method.equals("GET") && path.equals("/now-playing")) {
+          // Currently playing audio/video streams from NowPlayingTracker.java
+          status = "200 OK";
+          sendResponse(out, status, "application/json; charset=utf-8",
+              NowPlayingTracker.buildNowPlayingJson().getBytes(StandardCharsets.UTF_8), acceptEncoding, true,
+              connectionClose);
+        } else if (method.equals("POST") && path.equals("/paste")) {
+          // Save snippet or URL in PasteStore.java and return its short path
+          String code = PasteStore.save(new String(requestBody, StandardCharsets.UTF_8));
+          status = "201 Created";
+          sendResponse(out, status, "text/plain; charset=utf-8",
+              ("/p/" + code).getBytes(StandardCharsets.UTF_8), acceptEncoding, false, connectionClose);
+          System.out.println("  Saved paste/URL as /p/" + code);
+        } else if (method.equals("GET") && path.startsWith("/p/")) {
+          String code = path.substring("/p/".length());
+          String saved = PasteStore.get(code);
+          if (saved == null) {
+            status = "404 Not Found";
+            sendEmptyResponse(out, status, connectionClose);
+          } else if (PasteStore.isUrl(saved)) {
+            status = "302 Found";
+            sendRedirect(out, saved.trim(), connectionClose);
+          } else {
+            status = "200 OK";
+            sendResponse(out, status, "text/plain; charset=utf-8",
+                saved.getBytes(StandardCharsets.UTF_8), acceptEncoding, true, connectionClose);
+          }
         } else if (method.equals("GET") && path.startsWith("/echo/")) {
           String body = path.substring("/echo/".length());
-          sendResponse(out, "200 OK", "text/plain", body.getBytes(StandardCharsets.UTF_8), acceptEncoding, true,
+          status = "200 OK";
+          sendResponse(out, status, "text/plain", body.getBytes(StandardCharsets.UTF_8), acceptEncoding, true,
               connectionClose);
         } else if (method.equals("GET") && path.equals("/user-agent")) {
-          sendResponse(out, "200 OK", "text/plain", userAgent.getBytes(StandardCharsets.UTF_8), acceptEncoding, true,
+          status = "200 OK";
+          sendResponse(out, status, "text/plain", userAgent.getBytes(StandardCharsets.UTF_8), acceptEncoding, true,
               connectionClose);
+        } else if (method.equals("GET") && path.equals("/files") && directory != null) {
+          Path baseDirPath = Paths.get(directory).toAbsolutePath().normalize();
+          String jsonList;
+          try (Stream<Path> files = Files.list(baseDirPath)) {
+            jsonList = files
+                .filter(Files::isRegularFile)
+                .map(p -> "\"" + p.getFileName().toString().replace("\\", "\\\\").replace("\"", "\\\"") + "\"")
+                .sorted()
+                .collect(Collectors.joining(",", "[", "]"));
+          }
+          status = "200 OK";
+          sendResponse(out, status, "application/json; charset=utf-8", jsonList.getBytes(StandardCharsets.UTF_8),
+              acceptEncoding, true, connectionClose);
         } else if (method.equals("GET") && path.startsWith("/files/") && directory != null) {
-          String fileName = path.substring("/files/".length());
+          String fileName = URLDecoder.decode(path.substring("/files/".length()), StandardCharsets.UTF_8);
           Path baseDirPath = Paths.get(directory).toAbsolutePath().normalize();
           Path targetFilePath = baseDirPath.resolve(fileName).normalize();
 
           if (targetFilePath.startsWith(baseDirPath) && Files.isRegularFile(targetFilePath)) {
-            byte[] fileBytes = Files.readAllBytes(targetFilePath);
-            sendResponse(out, "200 OK", "application/octet-stream", fileBytes, acceptEncoding, false, connectionClose);
+            // Stream full file or 206 Partial Content slice via MediaStreamer.java
+            status = MediaStreamer.serveFile(
+                out, targetFilePath, rangeHeader, clientSocket.getRemoteSocketAddress().toString(), connectionClose);
           } else {
-            sendEmptyResponse(out, "404 Not Found", connectionClose);
+            status = "404 Not Found";
+            sendEmptyResponse(out, status, connectionClose);
           }
         } else if (method.equals("POST") && path.startsWith("/files/") && directory != null) {
-          String fileName = path.substring("/files/".length());
+          String fileName = URLDecoder.decode(path.substring("/files/".length()), StandardCharsets.UTF_8);
           Path baseDirPath = Paths.get(directory).toAbsolutePath().normalize();
           Path targetFilePath = baseDirPath.resolve(fileName).normalize();
 
           if (targetFilePath.startsWith(baseDirPath)) {
-            Files.write(targetFilePath, content.getBytes(StandardCharsets.UTF_8));
-            sendEmptyResponse(out, "201 Created", connectionClose);
+            Files.createDirectories(targetFilePath.getParent());
+            Files.write(targetFilePath, requestBody);
+            status = "201 Created";
+            sendEmptyResponse(out, status, connectionClose);
+            System.out.println("Saved uploaded file: " + targetFilePath + " (" + requestBody.length + " bytes)");
           } else {
-            sendEmptyResponse(out, "404 Not Found", connectionClose);
+            status = "404 Not Found";
+            sendEmptyResponse(out, status, connectionClose);
           }
+        } else if (method.equals("GET")) {
+          status = serveStaticFile(out, path, acceptEncoding, connectionClose);
         } else {
-          sendEmptyResponse(out, "404 Not Found", connectionClose);
+          status = "404 Not Found";
+          sendEmptyResponse(out, status, connectionClose);
         }
+
+        System.out.println("[" + clientSocket.getRemoteSocketAddress() + "] " + method + " " + path + " -> " + status);
 
         if (connectionClose == true) {
           closeSocket(clientSocket, out);
@@ -140,7 +251,38 @@ public class Main {
       }
     } catch (IOException e) {
       System.err.println("Client handling error: " + e.getMessage());
+    } finally {
+      SystemMonitor.clientDisconnected();
     }
+  }
+
+  private static void sendRedirect(OutputStream out, String location, boolean connectionClose) throws IOException {
+    StringBuilder headers = new StringBuilder();
+    headers.append("HTTP/1.1 302 Found\r\n");
+    headers.append("Location: ").append(location).append("\r\n");
+    if (connectionClose) {
+      headers.append("Connection: close\r\n");
+    }
+    headers.append("Content-Length: 0\r\n\r\n");
+    out.write(headers.toString().getBytes(StandardCharsets.UTF_8));
+    out.flush();
+  }
+
+  private static String readLine(InputStream in) throws IOException {
+    ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+    int b;
+    while ((b = in.read()) != -1) {
+      if (b == '\n') {
+        break;
+      }
+      if (b != '\r') {
+        buffer.write(b);
+      }
+    }
+    if (b == -1 && buffer.size() == 0) {
+      return null;
+    }
+    return buffer.toString(StandardCharsets.UTF_8);
   }
 
   private static void sendResponse(
@@ -167,6 +309,11 @@ public class Main {
           matchedEncoding = "deflate";
           break;
         }
+      }
+      if (matchedEncoding != null) {
+        System.out.println(
+            "  Compressed response (" + matchedEncoding + "): " + body.length + " -> " + responseBody.length
+                + " bytes");
       }
     }
 
@@ -216,18 +363,94 @@ public class Main {
     return bos.toByteArray();
   }
 
+  private static void printLanUrls() {
+    try {
+      Enumeration<NetworkInterface> interfaces = NetworkInterface.getNetworkInterfaces();
+      while (interfaces.hasMoreElements()) {
+        NetworkInterface nif = interfaces.nextElement();
+        if (!nif.isUp() || nif.isLoopback() || nif.isVirtual()) {
+          continue;
+        }
+        Enumeration<InetAddress> addresses = nif.getInetAddresses();
+        while (addresses.hasMoreElements()) {
+          InetAddress addr = addresses.nextElement();
+          if (addr instanceof Inet4Address && !addr.isLoopbackAddress()) {
+            System.out.println("LAN URL (" + nif.getDisplayName() + "): http://" + addr.getHostAddress() + ":4221");
+          }
+        }
+      }
+    } catch (Exception e) {
+      System.out.println("Could not detect LAN IP: " + e.getMessage());
+    }
+  }
+
+  // Resolves the default "uploads" folder relative to either the project root
+  // (codecrafters-http-server-java/) or the parent workspace folder.
+  private static String resolveDefaultUploadDir() {
+    Path projectDir = Paths.get("codecrafters-http-server-java");
+    if (Files.isDirectory(projectDir)) {
+      return projectDir.resolve("uploads").toAbsolutePath().normalize().toString();
+    }
+    return Paths.get("uploads").toAbsolutePath().normalize().toString();
+  }
+
+  private static void ensureDirectoryExists(String dir) {
+    if (dir == null) {
+      return;
+    }
+    try {
+      Files.createDirectories(Paths.get(dir).toAbsolutePath().normalize());
+    } catch (IOException e) {
+      System.err.println("Could not create upload directory " + dir + ": " + e.getMessage());
+    }
+  }
+
+  private static Path resolveStaticDir() {
+    Path direct = Paths.get("public").toAbsolutePath().normalize();
+    if (Files.isDirectory(direct)) {
+      return direct;
+    }
+    Path nested = Paths.get("codecrafters-http-server-java", "public").toAbsolutePath().normalize();
+    if (Files.isDirectory(nested)) {
+      return nested;
+    }
+    return direct;
+  }
+
+  private static String serveStaticFile(
+      OutputStream out,
+      String requestPath,
+      String acceptEncoding,
+      boolean connectionClose) throws IOException {
+    String cleanPath = requestPath.split("\\?", 2)[0];
+    String relative = cleanPath.startsWith("/") ? cleanPath.substring(1) : cleanPath;
+    Path target = staticDir.resolve(relative).normalize();
+
+    if (target.startsWith(staticDir) && Files.isRegularFile(target)) {
+      String contentType = MediaStreamer.getContentType(target);
+      boolean compressible = contentType.startsWith("text/")
+          || contentType.contains("javascript")
+          || contentType.contains("json")
+          || contentType.contains("svg+xml");
+      byte[] fileBytes = Files.readAllBytes(target);
+      System.out.println(
+          "  Serving static file: " + target.getFileName() + " (" + fileBytes.length + " bytes, " + contentType + ")");
+      sendResponse(out, "200 OK", contentType, fileBytes, acceptEncoding, compressible, connectionClose);
+      return "200 OK";
+    }
+
+    sendEmptyResponse(out, "404 Not Found", connectionClose);
+    return "404 Not Found";
+  }
+
   private static void closeSocket(Socket clientSocket, OutputStream out) throws IOException {
     try {
-      out.write("Connection: closed\r\n".getBytes(StandardCharsets.UTF_8));
-      out.flush();
-      clientSocket.close();
+      clientSocket.close();// main line to close the socket
       System.out
-          .println("closed the socket connection of a client with IP: " + clientSocket.getRemoteSocketAddress());
+          .println("Closed connection: " + clientSocket.getRemoteSocketAddress());
     } catch (Exception e) {
       System.out.println(
-          "Error in closing the socket connection of a client with IP: " + clientSocket.getRemoteSocketAddress());
-      out.write("Failed to close connection".getBytes(StandardCharsets.UTF_8));
-      out.flush();
+          "Error closing connection for " + clientSocket.getRemoteSocketAddress() + ": " + e.getMessage());
     }
   }
 }

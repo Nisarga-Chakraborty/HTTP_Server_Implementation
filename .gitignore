@@ -1,3 +1,6 @@
 *.jar
+*.class
 target/
+bin/
+uploads/
 .idea/
